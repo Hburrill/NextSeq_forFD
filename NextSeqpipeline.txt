@@ -1,0 +1,143 @@
+# Separate communities from mass files
+
+# script from Maggie:
+#### ** using cutadapt's demultiplexing ability ** ####
+
+# NOTE: I tested this method along with separately removing the 16S and ITS primers (below). 
+# The results were identical :) 
+"
+/usr/bin/time -v cutadapt -g 515f=GTGYCAGCMGCCGCGGTAA -g rcITS2=GATGAAGAACGYAGYRAA -G 806r=GGACTACNVGGGTWTCTAAT -G rcITS1f=TTASTTCCTCTAAATGACCDAG --discard-untrimmed --overlap 5 -e 0.15 --max-n=0 -o ./trimmed/$SAMP.{name1}-{name2}.trimmed.R1.fastq.gz -p ./trimmed/$SAMP.{name1}-{name2}.trimmed.R2.fastq.gz ./raw/$FWD ./raw/$REV
+
+# Remove reads with mismatched primer combinations:
+rm ./trimmed/$SAMP*515f-rcITS1f*
+rm ./trimmed/$SAMP*rcITS2-806r*
+"
+
+# for fungi & oomycetes
+/usr/bin/time -v cutadapt -g fITS7=GTGAGTCATCGAATCTTTG -g ITS300=AGTATGYYTGTATCAGTGTC -G ITS4=TCCTCCGCTTATTGATATGC --discard-untrimmed --overlap 5 -e 0.15 --max-n=0 -o ./trimmed/$SAMP.{name1}-{name2}.trimmed.R1.fastq.gz -p ./trimmed/$SAMP.{name1}-{name2}.trimmed.R2.fastq.gz ./raw/$FWD ./raw/$REV
+
+
+#### ** begin oomy section ** ####
+
+# uses ITS300 and ITS4
+
+cutadapt -g ITS300=AGTATGYYTGTATCAGTGTC -G ITS4=TCCTCCGCTTATTGATATGC --discard-untrimmed --overlap 5 -e 0.15 --max-n=0 -o ./trimmed/$SAMP.ITS300.trimmed.R1.fastq.gz -p ./trimmed/$SAMP.ITS300.trimmed.R2.fastq.gz ./dimY5/$FWD ./dimY5/$REV
+# Debugging lines:
+echo "oomy: Filenames and sizes for forward and reverse reads after trimming:" ls -lh ./OOMY/trimmed/$SAMP.ITS300_R1_001.fastq.gz ls -lh ./OOMY/trimmed/$SAMP.ITS300_R2_001.fastq.gz
+
+#### ** end oomy section ** #### ** begin ITS section **####
+
+# uses fITS7 and ITS4
+
+cutadapt -g fITS7=GTGAGTCATCGAATCTTTG -G ITS4=TCCTCCGCTTATTGATATGC --discard-untrimmed --overlap 5 -e 0.15 --max-n=0 -o ./trimmed/$SAMP.ITS7.trimmed.R1.fastq.gz -p ./trimmed/$SAMP.ITS7.trimmed.R2.fastq.gz ./dimY5/$FWD ./dimY5/$REV
+# Debugging lines:
+echo "fungi: Filenames and sizes for forward and reverse reads after trimming:" ls -lh ./fungi/trimmed/$SAMP.ITS7_R1_001.fastq.gz ls -lh ./fungi/trimmed/$SAMP.ITS7_R2_001.fastq.gz
+
+
+
+# move fungi into fungi folder
+# move oomy into oomy folder
+# separate R1 from R2 in fungi
+# rename R1
+# needs to be S#_L002_R1_001.fastq.gz
+
+# fungi
+for filename in *.fastq.gz; do 
+    [ -f "$filename" ] || mv "$filename" "${filename//.fITS7-ITS4/}"
+done
+
+# oomy
+for filename in ./*; do mv "./$filename" "./$(echo "$filename" | sed -e 's/.ITS300-ITS4.trimmed//g')";  done
+
+# convert to qiime artifact
+module load qiime2
+qiime tools import \
+--type 'SampleData[SequencesWithQuality]' \
+--input-path R1 \
+--input-format CasavaOneEightSingleLanePerSampleDirFmt \
+--output-path yr5fungi_trimmed.qza
+
+##### visualize feature table #####
+qiime demux summarize \
+--i-data yr5fungi_trimmed.qza \
+--o-visualization yr5fungi_trimmed.qzv
+# go to https://view.qiime2.org/ interactive quality plot
+
+# very high quality reads!
+qiime dada2 denoise-single \
+--i-demultiplexed-seqs yr5fungi_trimmedR1.qza \
+--p-trim-left 0 \
+--p-trunc-len 0 \
+--o-representative-sequences rep-seqs-yr5fungi.qza \
+--o-table table-dada2_yr5fungi.qza \
+--o-denoising-stats stats-dada2_yr5fungi.qza
+
+# download 2023 UNITE database https://doi.plutof.ut.ee/doi/10.15156/BIO/2938079
+# unzip folder
+tar -xvzf file.tgz -C newfolder
+
+# assign taxonomy using qiime
+# make UNITE database
+cd sh_qiime_release_04.02.2020!
+qiime tools import \
+--input-path sh_refs_qiime_ver8_dynamic_04.02.2020.fasta \
+--output-path UNITECLUSTERDATABASE \
+--type 'FeatureData[Sequence]'
+
+qiime tools import \
+--type FeatureData[Taxonomy] \
+--input-path sh_taxonomy_qiime_ver8_dynamic_04.02.2020.txt \
+--output-path UNITEtaxonomy4.02.20.qza \
+--input-format HeaderlessTSVTaxonomyFormat
+
+#!/bin/bash
+#SBATCH --nodes=1
+#SBATCH --ntasks-per-node=1
+#SBATCH --cpus-per-task=1
+#SBATCH --mem=122gb
+#SBATCH --time=15-00:00:00
+#SBATCH --partition=kbs
+#SBATCH --mail-type=ALL
+#SBATCH --mail-user=burrill.haley@ku.edu
+#SBATCH --output=/home/h128b273/work/dproots2018/FUNG/tax.error.log
+#SBATCH --job-name=tax_fung
+
+module load qiime2
+cd ~/work/dproots2018/FUNG/
+
+qiime feature-classifier classify-consensus-vsearch \
+--i-query rep-seqs-4Afungroots.qza \
+--i-reference-reads UNITECLUSTERDATABASE.qza \
+--i-reference-taxonomy UNITEtaxonomy4.02.20.qza \
+--p-perc-identity 0.97 \
+--o-classification taxonomy-vsearch-UNITE_fung.qza
+
+# export taxonomy table
+qiime tools export \
+--input-path taxonomy-vsearch-UNITE_fung.qza \
+--output-path exported-tax.table
+
+# rm taxonomy table
+
+##### filter features #####
+# filter OTUs that occur less than 5 times
+qiime feature-table filter-features \
+--i-table table_4Afungroots.qza \
+--p-min-frequency 5 \
+--o-filtered-table filt-table_4Afungroots.qza
+
+# filter OTU table to remove samples with < 1000 reads
+qiime feature-table filter-samples \
+--i-table filt-table_4Afungroots.qza \
+--p-min-frequency 1000 \
+--o-filtered-table sample-filt-table_4Afungroots.qza
+
+
+# export filtered table
+qiime tools export \
+--input-path sample-filt-table_4Afungroots.qza \
+--output-path exported-tax.table
+
+cd exported-tax.table
+
+biom convert -i feature-table.biom -o otu_dpfungroots2018.txt --to-tsv
